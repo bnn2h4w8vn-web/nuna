@@ -1,0 +1,66 @@
+name: Curious Nuna voice test
+on:
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: 'Voice engine (Edge for evaluation only)'
+        type: choice
+        options:
+          - supertonic
+          - edge-test
+        default: supertonic
+      script:
+        description: 'Public comparison text only'
+        type: string
+        default: '잠깐만요! 이게 정말 가능할까요? 그런데 진짜 신기한 건 지금부터예요!'
+  push:
+    paths:
+      - '.github/workflows/voice-test.yml'
+permissions:
+  contents: read
+jobs:
+  samples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TEST_TEXT: ${{ inputs.script || '잠깐만요! 이게 정말 가능할까요? 그런데 진짜 신기한 건 지금부터예요!' }}
+      ENGINE: ${{ inputs.engine || 'supertonic' }}
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          if [[ "$ENGINE" == supertonic ]]; then
+            python -m pip install "git+https://github.com/supertone-oss-archive/supertonic-py.git@df0f9686dac7fbbde391b759e2ee5286a3737622"
+          else
+            python -m pip install edge-tts
+          fi
+      - name: Generate samples
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          if [[ "$ENGINE" == supertonic ]]; then
+            for voice in F1 F2 F3 F4 F5; do
+              supertonic tts "$TEST_TEXT" --lang ko --voice "$voice" --speed 1.10 -o "output/$voice.wav"
+              ffmpeg -hide_banner -loglevel error -y -i "output/$voice.wav" -af 'loudnorm=I=-16:TP=-1.5:LRA=11' -codec:a libmp3lame -b:a 128k "output/$voice.mp3"
+              rm "output/$voice.wav"
+            done
+          else
+            edge-tts --voice ko-KR-SunHiNeural --rate=+0% --pitch=+0Hz --text "$TEST_TEXT" --write-media output/SunHi-baseline.mp3
+            edge-tts --voice ko-KR-SunHiNeural --rate=+10% --pitch=+12Hz --text "$TEST_TEXT" --write-media output/SunHi-bright.mp3
+            edge-tts --voice ko-KR-SunHiNeural --rate=+16% --pitch=+28Hz --text "$TEST_TEXT" --write-media output/SunHi-energetic.mp3
+          fi
+          for f in output/*.mp3; do
+            test -s "$f"
+            ffprobe -v error -show_entries format=duration -of csv=p=0 "$f"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: curious-nuna-voice-samples
+          path: output/*.mp3
+          retention-days: 3
+          if-no-files-found: error
